@@ -1,10 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { editDuration, formatTime } from '../../shared/timeline.ts';
+import { editDuration, formatTime, regionGapAt } from '../../shared/timeline.ts';
+import type { SourceRange } from '../../shared/types.ts';
 import { useStore } from '../store.ts';
 
 interface Props {
   editTime: number;
   onSeek: (t: number) => void;
+  onScrubStart: () => void;
+  onMarkTrim: (edge: 'start' | 'end') => void;
+  onClearTrim: () => void;
+  canMarkStart: boolean;
+  canMarkEnd: boolean;
+  exporting: boolean;
   selectedRegion: string | null;
   setSelectedRegion: (id: string | null) => void;
   selectedZoom: string | null;
@@ -14,10 +21,17 @@ interface Props {
 type Lane = 'speed' | 'zoom';
 
 type Drag =
-  | { kind: 'new'; lane: Lane; from: number; to: number }
-  | { kind: 'move'; lane: Lane; id: string; grabOffset: number; width: number }
-  | { kind: 'edge'; lane: Lane; id: string; edge: 'l' | 'r' }
+  | ({
+      lane: Lane;
+      bounds: SourceRange;
+    } & (
+      | { kind: 'new'; from: number; to: number }
+      | { kind: 'move'; id: string; grabOffset: number; width: number }
+      | { kind: 'edge'; id: string; edge: 'l' | 'r' }
+    ))
   | { kind: 'scrub' };
+
+const clampTime = (t: number, bounds: SourceRange) => Math.max(bounds.start, Math.min(t, bounds.end));
 
 /** Marcas de tempo espacadas conforme a duracao, para nao virar sopa. */
 function tickStep(total: number): number {
@@ -30,6 +44,12 @@ function tickStep(total: number): number {
 export function Timeline({
   editTime,
   onSeek,
+  onScrubStart,
+  onMarkTrim,
+  onClearTrim,
+  canMarkStart,
+  canMarkEnd,
+  exporting,
   selectedRegion,
   setSelectedRegion,
   selectedZoom,
@@ -38,10 +58,15 @@ export function Timeline({
   const edit = useStore((s) => s.edit);
   const addSpeedRegion = useStore((s) => s.addSpeedRegion);
   const updateSpeedRegion = useStore((s) => s.updateSpeedRegion);
+  const removeSpeedRegion = useStore((s) => s.removeSpeedRegion);
   const addZoomRegion = useStore((s) => s.addZoomRegion);
   const updateZoomRegion = useStore((s) => s.updateZoomRegion);
+  const removeZoomRegion = useStore((s) => s.removeZoomRegion);
 
   const total = editDuration(edit.ranges);
+  const { start, end } = edit.trim ?? { start: 0, end: total };
+  const speed = edit.speedRegions.find((r) => r.id === selectedRegion);
+  const zoom = edit.zoomRegions.find((r) => r.id === selectedZoom);
   const lanes = useRef<Record<Lane, HTMLDivElement | null>>({ speed: null, zoom: null });
   const [drag, setDrag] = useState<Drag | null>(null);
 
@@ -67,43 +92,59 @@ export function Timeline({
       const t = timeAt(e.clientX, el);
 
       if (drag.kind === 'scrub') return onSeek(t);
-      if (drag.kind === 'new') return setDrag({ ...drag, to: t });
+      const { bounds } = drag;
+      if (drag.kind === 'new') return setDrag({ ...drag, to: clampTime(t, bounds) });
 
       const atualizar = drag.lane === 'speed' ? updateSpeedRegion : updateZoomRegion;
       const lista = drag.lane === 'speed' ? edit.speedRegions : edit.zoomRegions;
 
       if (drag.kind === 'move') {
-        const start = Math.min(Math.max(0, t - drag.grabOffset), total - drag.width);
-        atualizar(drag.id, { start, end: start + drag.width });
+        if (drag.width >= bounds.end - bounds.start) return;
+        const latestStart = bounds.end - drag.width;
+        const start = clampTime(t - drag.grabOffset, { start: bounds.start, end: latestStart });
+        atualizar(drag.id, {
+          start,
+          end: start === latestStart ? bounds.end : Math.min(start + drag.width, bounds.end),
+        });
       } else {
         const r = lista.find((x) => x.id === drag.id);
         if (!r) return;
-        if (drag.edge === 'l') atualizar(drag.id, { start: Math.min(t, r.end - 0.1) });
-        else atualizar(drag.id, { end: Math.max(t, r.start + 0.1) });
+        if (drag.edge === 'l') {
+          atualizar(drag.id, { start: clampTime(t, { start: bounds.start, end: r.end - 0.1 }) });
+        } else {
+          atualizar(drag.id, { end: clampTime(t, { start: Math.min(r.start + 0.1, bounds.end), end: bounds.end }) });
+        }
       }
     };
 
-    const up = () => {
+    const up = (e: PointerEvent) => {
       if (drag.kind === 'new') {
-        const [a, b] = [drag.from, drag.to].sort((x, y) => x - y);
+        const el = lanes.current[drag.lane];
+        const to = el ? clampTime(timeAt(e.clientX, el), drag.bounds) : drag.to;
+        const [a, b] = [drag.from, to].sort((x, y) => x - y);
         // arrasto muito curto costuma ser clique errado, nao uma faixa
         if (b - a > 0.25) {
-          if (drag.lane === 'speed') addSpeedRegion({ start: a, end: b, speed: 0.5 });
-          else setSelectedZoom(addZoomRegion({ start: a, end: b, zoom: 1.8, cx: 0.5, cy: 0.45, ramp: 0.4 }));
+          if (drag.lane === 'speed') setSelectedRegion(addSpeedRegion({ start: a, end: b, speed: 0.5 }));
+          else setSelectedZoom(addZoomRegion({ start: a, end: b, zoom: 1.8, cx: 0.5, cy: 0.45 }));
+          onSeek((a + b) / 2);
+        } else {
+          onSeek(drag.from);
         }
       }
       setDrag(null);
     };
+    const cancel = () => setDrag(null);
 
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', cancel);
     return () => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', cancel);
     };
   }, [
     drag,
-    total,
     edit.speedRegions,
     edit.zoomRegions,
     timeAt,
@@ -112,6 +153,7 @@ export function Timeline({
     updateSpeedRegion,
     addZoomRegion,
     updateZoomRegion,
+    setSelectedRegion,
     setSelectedZoom,
   ]);
 
@@ -127,6 +169,9 @@ export function Timeline({
     cuts.push(acc);
   }
 
+  const dragBounds = (lane: Lane, time: number, id?: string) =>
+    regionGapAt(time, total, lane === 'zoom' ? edit.zoomRegions : edit.speedRegions, id);
+
   /** Uma faixa arrastavel, com alcas nas duas pontas. */
   const faixa = (
     lane: Lane,
@@ -137,16 +182,32 @@ export function Timeline({
   ) => (
     <div
       key={r.id}
+      role="button"
+      tabIndex={0}
+      aria-pressed={selecionado}
+      aria-label={`${lane === 'speed' ? 'Câmera lenta' : 'Zoom'} ${rotulo}, de ${formatTime(r.start)} a ${formatTime(r.end)}`}
       className={`region${lane === 'zoom' ? ' zoomregion' : ''}${selecionado ? ' sel' : ''}`}
       style={{ left: pct(r.start), width: pct(r.end - r.start) }}
-      onPointerDown={(e) => {
-        e.stopPropagation();
+      onKeyDown={(e) => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        e.preventDefault();
+        onScrubStart();
         selecionar(r.id);
+        onSeek((r.start + r.end) / 2);
+      }}
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        onScrubStart();
+        selecionar(r.id);
+        if (!selecionado) onSeek((r.start + r.end) / 2);
         const el = lanes.current[lane];
-        if (!el) return;
+        const bounds = dragBounds(lane, (r.start + r.end) / 2, r.id);
+        if (!el || !bounds) return;
         setDrag({
           kind: 'move',
           lane,
+          bounds,
           id: r.id,
           grabOffset: timeAt(e.clientX, el) - r.start,
           width: r.end - r.start,
@@ -159,9 +220,12 @@ export function Timeline({
           key={edge}
           className={`handle ${edge}`}
           onPointerDown={(e) => {
+            if (e.button !== 0) return;
             e.stopPropagation();
+            onScrubStart();
             selecionar(r.id);
-            setDrag({ kind: 'edge', lane, id: r.id, edge });
+            const bounds = dragBounds(lane, (r.start + r.end) / 2, r.id);
+            if (bounds) setDrag({ kind: 'edge', lane, bounds, id: r.id, edge });
           }}
         />
       ))}
@@ -171,21 +235,47 @@ export function Timeline({
   /** Fundo de uma faixa: cria por arrasto e limpa a selecao ao clicar no vazio. */
   const fundoDaFaixa = (lane: Lane) => (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.target !== e.currentTarget) return;
+    if (e.button !== 0) return;
+    onScrubStart();
     const t = timeAt(e.clientX, e.currentTarget);
     if (lane === 'speed') setSelectedRegion(null);
     else setSelectedZoom(null);
-    setDrag({ kind: 'new', lane, from: t, to: t });
+    const bounds = dragBounds(lane, t);
+    if (bounds) setDrag({ kind: 'new', lane, bounds, from: t, to: t });
+  };
+
+  const scrub = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    onScrubStart();
+    onSeek(timeAt(e.clientX, e.currentTarget));
+    setDrag({ kind: 'scrub' });
   };
 
   return (
     <div className="timeline">
-      <div
-        className="lane ruler"
-        onPointerDown={(e) => {
-          onSeek(timeAt(e.clientX, e.currentTarget));
-          setDrag({ kind: 'scrub' });
-        }}
-      >
+      <div className="trim-toolbar">
+        <div className="trim-status">
+          <strong>Corte do vídeo</strong>
+          <span className="time" aria-live="polite">
+            {edit.trim ? `${formatTime(start)} – ${formatTime(end)}` : 'Sem corte adicional'}
+          </span>
+        </div>
+        <div className="trim-actions">
+          <button onClick={() => onMarkTrim('start')} disabled={!canMarkStart}>
+            Marcar início
+          </button>
+          <button onClick={() => onMarkTrim('end')} disabled={!canMarkEnd}>
+            Marcar fim
+          </button>
+          {edit.trim && (
+            <button className="ghost" onClick={onClearTrim} disabled={exporting}>
+              Limpar corte
+            </button>
+          )}
+        </div>
+      </div>
+      <p className="trim-hint">Posicione o cursor na linha do tempo e marque o início e o fim que deseja manter.</p>
+      <div className="lane ruler" onPointerDown={scrub}>
         {ticks.map((t) => (
           <div key={t} className="tick" style={{ left: pct(t) }}>
             <span>{formatTime(t)}</span>
@@ -193,8 +283,45 @@ export function Timeline({
         ))}
         <div className="playhead" style={{ left: pct(editTime) }} />
       </div>
+      <div className="lane video-lane" onPointerDown={scrub} title="Clique ou arraste para posicionar o cursor">
+        <div className="trim-kept" style={{ left: pct(start), width: pct(end - start) }} />
+        {cuts.map((t, i) => (
+          <div key={i} className="cutline" style={{ left: pct(t) }} />
+        ))}
+        <div className="playhead" style={{ left: pct(editTime) }} />
+      </div>
 
-      <div className="lane-label">Câmera lenta — arraste na faixa para criar um trecho</div>
+      <div className="lane-toolbar">
+        <strong className="lane-label slow-label">Câmera lenta</strong>
+        {speed ? (
+          <div className="lane-controls">
+            <label>
+              Velocidade
+              <input
+                type="range"
+                min={0.15}
+                max={1}
+                step={0.05}
+                value={speed.speed}
+                onChange={(e) => updateSpeedRegion(speed.id, { speed: Number(e.target.value) })}
+              />
+              <span>{speed.speed.toFixed(2)}×</span>
+            </label>
+            <button
+              className="ghost"
+              aria-label="Remover trecho de câmera lenta"
+              onClick={() => {
+                removeSpeedRegion(speed.id);
+                setSelectedRegion(null);
+              }}
+            >
+              Remover
+            </button>
+          </div>
+        ) : (
+          <span className="lane-hint">Arraste para criar ou selecione um trecho para ajustar.</span>
+        )}
+      </div>
       <div
         ref={(el) => {
           lanes.current.speed = el;
@@ -202,9 +329,6 @@ export function Timeline({
         className="lane"
         onPointerDown={fundoDaFaixa('speed')}
       >
-        {cuts.map((t, i) => (
-          <div key={i} className="cutline" style={{ left: pct(t) }} />
-        ))}
         {edit.speedRegions.map((r) => faixa('speed', r, `${r.speed}×`, selectedRegion === r.id, setSelectedRegion))}
         {drag?.kind === 'new' && drag.lane === 'speed' && (
           <div
@@ -219,8 +343,25 @@ export function Timeline({
         <div className="playhead" style={{ left: pct(editTime) }} />
       </div>
 
-      <div className="lane-label">
-        Zoom — arraste aqui para criar um trecho; depois role o scroll no vídeo para enquadrar
+      <div className="lane-toolbar">
+        <strong className="lane-label zoom-label">Zoom</strong>
+        {zoom ? (
+          <div className="lane-controls">
+            <button
+              className="ghost"
+              aria-label="Remover trecho de zoom"
+              onClick={() => {
+                removeZoomRegion(zoom.id);
+                setSelectedZoom(null);
+              }}
+            >
+              Remover
+            </button>
+            <span className="lane-hint">Use a roda ou a pinça no vídeo para ampliar. Arraste para reenquadrar.</span>
+          </div>
+        ) : (
+          <span className="lane-hint">Arraste para criar ou selecione um trecho para ajustar.</span>
+        )}
       </div>
       <div
         ref={(el) => {

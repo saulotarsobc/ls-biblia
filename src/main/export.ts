@@ -57,7 +57,7 @@ export interface BuiltExport {
  * split+trim, que faria o ffmpeg bufferizar na RAM os frames de trechos distantes.
  */
 export function buildExport(req: ExportRequest): BuiltExport {
-  const atoms = buildAtoms(req.edit.ranges, req.edit.speedRegions);
+  const atoms = buildAtoms(req.edit.ranges, req.edit.speedRegions, req.edit.trim);
   if (atoms.length === 0) throw new Error('Nada selecionado para exportar.');
 
   const fps = req.frameRate;
@@ -83,10 +83,6 @@ export function buildExport(req: ExportRequest): BuiltExport {
       filters.push(`setpts=(PTS-STARTPTS)*${stretch}`);
     }
 
-    if (req.edit.smoothSlowMotion && atom.speed < 1) {
-      // interpola frames em vez de duplicar; caro, so vale nos trechos lentos
-      filters.push(`minterpolate=fps=${fps}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1`);
-    }
     filters.push('setsar=1');
 
     // `:v:0` e explicito de proposito: estes MP4 trazem uma capa PNG 600x600 como

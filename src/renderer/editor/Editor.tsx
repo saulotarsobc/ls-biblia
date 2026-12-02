@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   buildAtoms,
   clampCenter,
@@ -22,12 +22,11 @@ export function Editor() {
     edit,
     detail,
     chapter,
-    updateSpeedRegion,
+    quality,
     removeSpeedRegion,
-    addZoomRegion,
     updateZoomRegion,
     removeZoomRegion,
-    setSmoothSlowMotion,
+    setTrim,
     startExport,
     cancelExport,
     exporting,
@@ -58,7 +57,16 @@ export function Editor() {
   const setSelZoom = (id: string | null) => setSel(id ? { tipo: 'zoom', id } : null);
 
   const total = editDuration(edit.ranges);
-  const outDur = outputDuration(buildAtoms(edit.ranges, edit.speedRegions));
+  const trimStart = edit.trim?.start ?? 0;
+  const trimEnd = edit.trim?.end ?? total;
+  const file = chapter?.files[quality];
+  const frameStep = 1 / (file?.frameRate || 30);
+  const aspect = file?.width && file.height ? file.width / file.height : 16 / 9;
+  const minTrim = Math.min(total, frameStep);
+  const outDur = useMemo(
+    () => outputDuration(buildAtoms(edit.ranges, edit.speedRegions, edit.trim)),
+    [edit.ranges, edit.speedRegions, edit.trim],
+  );
 
   const seek = useCallback(
     (t: number) => {
@@ -80,29 +88,37 @@ export function Editor() {
     let raf = 0;
 
     const tick = () => {
+      raf = requestAnimationFrame(tick);
+      if (el.paused || el.seeking) return;
       const src = el.currentTime;
       const mapped = sourceToEdit(src, edit.ranges);
+      const finish = () => {
+        el.pause();
+        // O fim é exclusivo. Mostra um quadro mantido mesmo nas emendas de versículos.
+        el.currentTime = editToSource(Math.max(trimStart, trimEnd - frameStep), edit.ranges);
+        setEditTime(trimEnd);
+      };
 
       if (mapped === null) {
         const next = nextRangeStart(src, edit.ranges);
-        if (next === null) {
-          el.pause();
-          setPlaying(false);
+        if (next === null || (sourceToEdit(next, edit.ranges) ?? total) >= trimEnd) {
+          finish();
         } else {
           el.currentTime = next;
         }
+      } else if (mapped >= trimEnd) {
+        finish();
       } else {
         setEditTime(mapped);
         // camera lenta ao vivo, para conferir o ritmo antes de exportar
         const s = speedAt(mapped, edit.speedRegions);
         if (Math.abs(el.playbackRate - s) > 1e-3) el.playbackRate = s;
       }
-      raf = requestAnimationFrame(tick);
     };
 
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [edit.ranges, edit.speedRegions]);
+  }, [edit.ranges, edit.speedRegions, frameStep, total, trimStart, trimEnd]);
 
   /**
    * Posicao inicial do preview. Estes videos abrem com cerca de um segundo de
@@ -113,37 +129,49 @@ export function Editor() {
   useEffect(() => {
     const el = video.current;
     if (!el || !edit.ranges.length) return;
-    const first = edit.ranges[0];
-    const pos = first.start < 0.5 ? Math.min(1, first.end) : first.start;
     const apply = () => {
-      el.currentTime = pos;
+      const first = edit.ranges[0];
+      const pos = first.start < 0.5 ? Math.min(1, (first.end - first.start) / 2) : 0;
+      seek(pos);
     };
     if (el.readyState >= 1) apply();
     else el.addEventListener('loadedmetadata', apply, { once: true });
     return () => el.removeEventListener('loadedmetadata', apply);
-  }, [edit.ranges]);
+  }, [edit.ranges, seek]);
 
   const toggle = () => {
     const el = video.current;
-    if (!el) return;
+    if (!el || !total || videoError) return;
     if (el.paused) {
-      if (editTime >= total - 0.05) seek(0);
-      el.play();
-      setPlaying(true);
+      const start = editTime < trimStart || editTime >= trimEnd ? trimStart : editTime;
+      if (start !== editTime) seek(start);
+      el.playbackRate = speedAt(start, edit.speedRegions);
+      void el.play().catch(() => setPlaying(false));
     } else {
       el.pause();
-      setPlaying(false);
     }
   };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (
+        e.defaultPrevented ||
+        e.ctrlKey ||
+        e.altKey ||
+        e.metaKey ||
+        (e.target instanceof HTMLElement &&
+          (e.target.closest('dialog[open], input, textarea, select, [contenteditable]') ||
+            (e.code === 'Space' && e.target.closest('button, a, [role="button"]'))))
+      )
+        return;
       if (e.code === 'Space') {
         e.preventDefault();
-        toggle();
-      } else if (e.key === 'ArrowLeft') seek(editTime - (e.shiftKey ? 5 : 1 / 30));
-      else if (e.key === 'ArrowRight') seek(editTime + (e.shiftKey ? 5 : 1 / 30));
-      else if (e.key === 'Delete' && sel) {
+        if (!e.repeat) toggle();
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        video.current?.pause();
+        seek(editTime + (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 5 : frameStep));
+      } else if (e.key === 'Delete' && sel) {
         // apaga so o que esta selecionado agora, nunca os dois
         if (sel.tipo === 'lenta') removeSpeedRegion(sel.id);
         else removeZoomRegion(sel.id);
@@ -158,23 +186,17 @@ export function Editor() {
   // quadro e e presa nas bordas para nao mostrar area vazia.
   const z = zoomAt(editTime, edit.zoomRegions);
 
-  const region = edit.speedRegions.find((r) => r.id === selRegion);
+  const markTrim = (edge: 'start' | 'end') => {
+    video.current?.pause();
+    if (edge === 'start' && trimEnd - editTime >= minTrim - 1e-6) {
+      setTrim(editTime === 0 && trimEnd === total ? undefined : { start: editTime, end: trimEnd });
+    } else if (edge === 'end' && editTime - trimStart >= minTrim - 1e-6) {
+      setTrim(trimStart === 0 && editTime === total ? undefined : { start: trimStart, end: editTime });
+    }
+  };
 
   /** Faixa de zoom que vale no instante atual, se houver. */
   const zoomAqui = edit.zoomRegions.find((r) => editTime >= r.start && editTime <= r.end) ?? null;
-
-  /**
-   * Faixa que recebe o ajuste. Se a agulha nao esta dentro de nenhuma, cria uma
-   * de dois segundos centrada nela — assim basta parar no momento certo e rolar
-   * o scroll, sem precisar desenhar a faixa antes.
-   */
-  const faixaParaEditar = useCallback((): string => {
-    if (zoomAqui) return zoomAqui.id;
-    const meio = 1;
-    const start = Math.max(0, editTime - meio);
-    const end = Math.min(total, editTime + meio);
-    return addZoomRegion({ start, end, zoom: 1, cx: 0.5, cy: 0.5, ramp: 0.4 });
-  }, [zoomAqui, editTime, total, addZoomRegion]);
 
   /** Converte a posicao do cursor para fracao 0..1 dentro do quadro exibido. */
   const cursorNoQuadro = (clientX: number, clientY: number) => {
@@ -196,11 +218,12 @@ export function Editor() {
     if (!el) return;
 
     const onWheel = (e: WheelEvent) => {
+      if (!zoomAqui) return;
       e.preventDefault();
       // Ajusta o ALVO da faixa, nao o valor interpolado: parado dentro de uma
       // rampa, o zoom visivel e parcial, e usa-lo como base faria cada scroll
       // render um passo diferente.
-      const base = zoomAqui ?? { zoom: 1, cx: 0.5, cy: 0.5 };
+      const base = zoomAqui;
       const alvo = Math.min(4, Math.max(1, base.zoom * (e.deltaY < 0 ? 1.12 : 1 / 1.12)));
       const centro = clampCenter(base.zoom, base.cx, base.cy);
 
@@ -217,7 +240,7 @@ export function Editor() {
         pontoY - v * larguraNova + larguraNova / 2,
       );
 
-      const id = faixaParaEditar();
+      const id = zoomAqui.id;
       updateZoomRegion(id, { zoom: alvo, cx: novo.cx, cy: novo.cy });
       setSelZoom(id);
     };
@@ -225,7 +248,7 @@ export function Editor() {
     // precisa ser nao-passivo para o preventDefault valer
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [zoomAqui, faixaParaEditar, updateZoomRegion]);
+  }, [zoomAqui, updateZoomRegion]);
 
   /** Arrastar move o enquadramento junto com o cursor, como arrastar uma foto. */
   const startPan = (e: React.PointerEvent) => {
@@ -262,14 +285,65 @@ export function Editor() {
 
   return (
     <div className="editor">
+      <div className="editor-header">
+        <strong>
+          {detail?.name} {chapter?.track}
+        </strong>
+        <span className="time">
+          Duração final <b>{formatTime(outDur)}</b>
+        </span>
+        <div className="spacer" />
+        <div className="export-actions">
+          {exporting ? (
+            <>
+              <div className="export-progress" role="status" aria-label="Exportando vídeo">
+                <div className="bar">
+                  <i style={{ width: `${(exportProgress?.percent ?? 0) * 100}%` }} />
+                </div>
+                <div className="stat">
+                  <span>{((exportProgress?.percent ?? 0) * 100).toFixed(0)}%</span>
+                  <b>{exportProgress?.speed ?? ''}</b>
+                </div>
+              </div>
+              <button className="danger" onClick={cancelExport}>
+                Cancelar
+              </button>
+            </>
+          ) : (
+            <button className="primary" onClick={startExport} disabled={!outDur || !!videoError}>
+              Gerar vídeo final
+            </button>
+          )}
+          {exportError && <div className="notice err">{exportError}</div>}
+          {exportedPath && !exporting && (
+            <div className="notice ok">
+              Pronto!{' '}
+              <a
+                href="#"
+                style={{ color: 'inherit' }}
+                onClick={(e) => {
+                  e.preventDefault();
+                  window.api.reveal(exportedPath);
+                }}
+              >
+                Mostrar na pasta
+              </a>
+            </div>
+          )}
+        </div>
+      </div>
       <div className="stage">
         <div className="viewport">
           <div
             ref={frame}
             className="frame"
             onPointerDown={startPan}
-            style={{ cursor: temZoom ? (panning ? 'grabbing' : 'grab') : 'default' }}
-            title="Role para aproximar. Com zoom, arraste para enquadrar."
+            style={{
+              width: `min(100%, calc(100cqh * ${aspect}))`,
+              aspectRatio: aspect,
+              cursor: temZoom ? (panning ? 'grabbing' : 'grab') : 'default',
+            }}
+            title={zoomAqui ? 'Role para aproximar ou arraste para reenquadrar.' : undefined}
           >
             <video
               ref={video}
@@ -292,6 +366,12 @@ export function Editor() {
                 );
               }}
               onLoadedMetadata={() => setVideoError(null)}
+              onPlay={() => setPlaying(true)}
+              onPause={() => setPlaying(false)}
+              onEnded={() => {
+                setPlaying(false);
+                setEditTime(trimEnd);
+              }}
             />
             {videoError && (
               <div className="notice err" style={{ position: 'absolute', inset: 12, height: 'fit-content' }}>
@@ -300,201 +380,48 @@ export function Editor() {
             )}
           </div>
         </div>
-
-        <div className="side">
-          <div className="block">
-            <h3>Resumo</h3>
-            <div className="stat">
-              <span>Origem</span>
-              <b>
-                {detail?.name} {chapter?.track}
-              </b>
-            </div>
-            <div className="stat">
-              <span>Trechos</span>
-              <b>{edit.ranges.length}</b>
-            </div>
-            <div className="stat">
-              <span>Depois do corte</span>
-              <b>{formatTime(total)}</b>
-            </div>
-            <div className="stat">
-              <span>Duração final</span>
-              <b>{formatTime(outDur)}</b>
-            </div>
-          </div>
-
-          <div className="block">
-            <h3>Câmera lenta</h3>
-            {edit.speedRegions.length === 0 && (
-              <p className="sub" style={{ margin: 0 }}>
-                Arraste na faixa laranja da linha do tempo para marcar um trecho.
-              </p>
-            )}
-            {edit.speedRegions.map((r) => (
-              <div key={r.id} className={`item${selRegion === r.id ? ' on' : ''}`} onClick={() => setSelRegion(r.id)}>
-                <span className="chip slow">{r.speed}×</span>
-                <span>
-                  {formatTime(r.start)} – {formatTime(r.end)}
-                </span>
-                <button
-                  className="x"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    removeSpeedRegion(r.id);
-                  }}
-                >
-                  ✕
-                </button>
-              </div>
-            ))}
-            {region && (
-              <div className="row" style={{ marginTop: 10 }}>
-                <label>Velocidade</label>
-                <input
-                  type="range"
-                  min={0.15}
-                  max={1}
-                  step={0.05}
-                  value={region.speed}
-                  onChange={(e) => updateSpeedRegion(region.id, { speed: Number(e.target.value) })}
-                />
-                <span className="val">{region.speed.toFixed(2)}×</span>
-              </div>
-            )}
-            <label className="stat" style={{ marginTop: 8, cursor: 'pointer' }}>
-              <span>Suavizar (interpolar frames)</span>
-              <input
-                type="checkbox"
-                checked={edit.smoothSlowMotion}
-                onChange={(e) => setSmoothSlowMotion(e.target.checked)}
-              />
-            </label>
-          </div>
-
-          <div className="block">
-            <h3>Zoom</h3>
-            <p className="sub" style={{ margin: '0 0 10px' }}>
-              Pare a agulha no momento que quer destacar e <b>role o scroll no vídeo</b>. Um trecho de 2 segundos é
-              criado ali, e a imagem <b>entra e sai do zoom suavemente</b> nas pontas. Fora do trecho, o quadro fica
-              cheio. Com zoom, <b>arraste o vídeo</b> para enquadrar.
-            </p>
-
-            <div className="readout">
-              <span>Neste instante</span>
-              <b>
-                {z.zoom.toFixed(2)}× · {(clampCenter(z.zoom, z.cx, z.cy).cx * 100).toFixed(0)}%/
-                {(clampCenter(z.zoom, z.cx, z.cy).cy * 100).toFixed(0)}%
-              </b>
-            </div>
-
-            {edit.zoomRegions.length === 0 && (
-              <p className="sub" style={{ margin: '10px 0 0' }}>
-                Nenhum trecho de zoom ainda.
-              </p>
-            )}
-
-            {edit.zoomRegions.map((r) => (
-              <div key={r.id}>
-                <div
-                  className={`item${selZoom === r.id ? ' on' : ''}`}
-                  onClick={() => {
-                    setSelZoom(r.id);
-                    seek((r.start + r.end) / 2);
-                  }}
-                >
-                  <span className="chip zoom">{r.zoom.toFixed(1)}×</span>
-                  <span>
-                    {formatTime(r.start)} – {formatTime(r.end)}
-                  </span>
-                  <button
-                    className="x"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      removeZoomRegion(r.id);
-                    }}
-                  >
-                    ✕
-                  </button>
-                </div>
-                {selZoom === r.id && (
-                  <div className="row" style={{ margin: '2px 0 10px' }}>
-                    <label>Suavidade</label>
-                    <input
-                      type="range"
-                      min={0}
-                      max={1.5}
-                      step={0.05}
-                      value={r.ramp}
-                      onChange={(e) => updateZoomRegion(r.id, { ramp: Number(e.target.value) })}
-                      title="Quanto tempo a imagem leva para entrar e sair do zoom"
-                    />
-                    <span className="val">{r.ramp.toFixed(2)}s</span>
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-
-          <div className="block">
-            <h3>Exportar</h3>
-            {exporting ? (
-              <>
-                <div className="bar">
-                  <i style={{ width: `${(exportProgress?.percent ?? 0) * 100}%` }} />
-                </div>
-                <div className="stat" style={{ marginTop: 6 }}>
-                  <span>{((exportProgress?.percent ?? 0) * 100).toFixed(0)}%</span>
-                  <b>{exportProgress?.speed ?? ''}</b>
-                </div>
-                <button className="danger" onClick={cancelExport} style={{ width: '100%', marginTop: 8 }}>
-                  Cancelar
-                </button>
-              </>
-            ) : (
-              <button className="primary" onClick={startExport} style={{ width: '100%' }}>
-                Gerar vídeo final
-              </button>
-            )}
-            {exportError && (
-              <div className="notice err" style={{ marginTop: 10, fontSize: 12 }}>
-                {exportError}
-              </div>
-            )}
-            {exportedPath && !exporting && (
-              <div className="notice ok" style={{ marginTop: 10, fontSize: 12 }}>
-                Pronto!{' '}
-                <a
-                  href="#"
-                  style={{ color: 'inherit' }}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    window.api.reveal(exportedPath);
-                  }}
-                >
-                  Mostrar na pasta
-                </a>
-              </div>
-            )}
-          </div>
-        </div>
       </div>
 
       <div className="transport">
-        <button onClick={toggle}>{playing ? '❚❚ Pausar' : '▶ Reproduzir'}</button>
+        <button onClick={toggle} disabled={!total || !!videoError}>
+          {playing ? '❚❚ Pausar' : '▶ Reproduzir'}
+        </button>
+        <button
+          title="Quadro anterior"
+          aria-label="Quadro anterior"
+          onClick={() => {
+            video.current?.pause();
+            seek(editTime - frameStep);
+          }}
+        >
+          ←
+        </button>
+        <button
+          title="Próximo quadro"
+          aria-label="Próximo quadro"
+          onClick={() => {
+            video.current?.pause();
+            seek(editTime + frameStep);
+          }}
+        >
+          →
+        </button>
         <span className="time">
           <b>{formatTime(editTime)}</b> / {formatTime(total)}
         </span>
-        <span className="time">
-          velocidade atual {speedAt(editTime, edit.speedRegions).toFixed(2)}× · zoom {z.zoom.toFixed(2)}×
-        </span>
         <div className="spacer" />
-        <span className="time">Espaço reproduz · ←/→ avança · Del apaga</span>
+        <span className="time">Espaço reproduz · ←/→ ajusta um quadro</span>
       </div>
 
       <Timeline
         editTime={editTime}
         onSeek={seek}
+        onScrubStart={() => video.current?.pause()}
+        onMarkTrim={markTrim}
+        onClearTrim={() => setTrim()}
+        canMarkStart={!exporting && total > 0 && trimEnd - editTime >= minTrim - 1e-6}
+        canMarkEnd={!exporting && total > 0 && editTime - trimStart >= minTrim - 1e-6}
+        exporting={exporting}
         selectedRegion={selRegion}
         setSelectedRegion={setSelRegion}
         selectedZoom={selZoom}

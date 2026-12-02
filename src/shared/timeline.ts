@@ -86,19 +86,29 @@ export function speedAt(t: number, regions: SpeedRegion[]): number {
  * Corta nas bordas dos trechos E nas bordas das regioes de velocidade, entao uma
  * regiao de camera lenta pode atravessar varios versiculos sem problema.
  */
-export function buildAtoms(ranges: SourceRange[], regions: SpeedRegion[]): Atom[] {
+export function buildAtoms(ranges: SourceRange[], regions: SpeedRegion[], trim?: SourceRange): Atom[] {
   const spans = editSpans(ranges);
   if (spans.length === 0) return [];
   const total = spans[spans.length - 1].editEnd;
 
-  const cuts = new Set<number>([0, total]);
+  const start = trim?.start ?? 0;
+  const end = trim?.end ?? total;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end > total || end - start < EPS) {
+    return [];
+  }
+
+  // Mantém o relógio original da edição para não deslocar velocidade nem rampas de zoom.
+  const cuts = new Set<number>([start, end]);
+  const addCut = (t: number) => {
+    if (t > start && t < end) cuts.add(t);
+  };
   for (const s of spans) {
-    cuts.add(s.editStart);
-    cuts.add(s.editEnd);
+    addCut(s.editStart);
+    addCut(s.editEnd);
   }
   for (const r of regions) {
-    if (r.start > EPS && r.start < total - EPS) cuts.add(r.start);
-    if (r.end > EPS && r.end < total - EPS) cuts.add(r.end);
+    addCut(r.start);
+    addCut(r.end);
   }
 
   const pts = [...cuts].sort((a, b) => a - b);
@@ -129,6 +139,24 @@ export interface ZoomValue {
   zoom: number;
   cx: number;
   cy: number;
+}
+
+/** Espaço livre que contém o ponto, sem atravessar trechos vizinhos. */
+export function regionGapAt(
+  time: number,
+  total: number,
+  regions: readonly (SourceRange & { id: string })[],
+  ignoreId?: string,
+): SourceRange | null {
+  let start = 0;
+  let end = total;
+  for (const region of regions) {
+    if (region.id === ignoreId) continue;
+    if (region.end <= time) start = Math.max(start, region.end);
+    else if (region.start >= time) end = Math.min(end, region.start);
+    else return null;
+  }
+  return end > start && time >= start && time <= end ? { start, end } : null;
 }
 
 const NEUTRAL: ZoomValue = { zoom: 1, cx: 0.5, cy: 0.5 };

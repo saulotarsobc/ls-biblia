@@ -21,7 +21,7 @@ const FFPROBE = ffprobeStatic.path;
 const CENARIOS: { nome: string; edit: EditState }[] = [
   {
     nome: 'so corte',
-    edit: { ranges: [{ start: 2, end: 4.5 }], speedRegions: [], zoomRegions: [], smoothSlowMotion: false },
+    edit: { ranges: [{ start: 2, end: 4.5 }], speedRegions: [], zoomRegions: [] },
   },
   {
     nome: 'corte + camera lenta',
@@ -29,7 +29,6 @@ const CENARIOS: { nome: string; edit: EditState }[] = [
       ranges: [{ start: 2, end: 4.5 }],
       speedRegions: [{ id: 's', start: 1.4, end: 2.2, speed: 0.5 }],
       zoomRegions: [],
-      smoothSlowMotion: false,
     },
   },
   {
@@ -38,7 +37,6 @@ const CENARIOS: { nome: string; edit: EditState }[] = [
       ranges: [{ start: 2, end: 4.5 }],
       speedRegions: [],
       zoomRegions: [{ id: 'z', start: 1.45, end: 2.45, zoom: 1.4, cx: 0.5, cy: 0.45, ramp: 0.25 }],
-      smoothSlowMotion: false,
     },
   },
   {
@@ -47,25 +45,36 @@ const CENARIOS: { nome: string; edit: EditState }[] = [
       ranges: [{ start: 2, end: 4.5 }],
       speedRegions: [{ id: 's', start: 1.4, end: 2.2, speed: 0.5 }],
       zoomRegions: [{ id: 'z', start: 1.45, end: 2.45, zoom: 1.4, cx: 0.5, cy: 0.45, ramp: 0.25 }],
-      smoothSlowMotion: false,
     },
   },
   {
-    nome: 'lenta + zoom + SUAVIZAR ligado',
+    nome: 'ajuste das pontas com lenta e zoom',
     edit: {
       ranges: [{ start: 2, end: 4.5 }],
       speedRegions: [{ id: 's', start: 1.4, end: 2.2, speed: 0.5 }],
       zoomRegions: [{ id: 'z', start: 1.45, end: 2.45, zoom: 1.4, cx: 0.5, cy: 0.45, ramp: 0.25 }],
-      smoothSlowMotion: true,
+      trim: { start: 1.5, end: 2.4 },
     },
   },
   {
-    nome: 'so camera lenta + SUAVIZAR ligado',
+    nome: 'ajuste das pontas entre versículos',
+    edit: {
+      ranges: [
+        { start: 0.5, end: 2 },
+        { start: 3, end: 5 },
+      ],
+      speedRegions: [],
+      zoomRegions: [],
+      trim: { start: 1, end: 2.5 },
+    },
+  },
+  {
+    nome: 'corte mantém um único quadro',
     edit: {
       ranges: [{ start: 2, end: 4.5 }],
-      speedRegions: [{ id: 's', start: 1.4, end: 2.2, speed: 0.5 }],
+      speedRegions: [],
       zoomRegions: [],
-      smoothSlowMotion: true,
+      trim: { start: 1, end: 1 + 1 / 30 },
     },
   },
 ];
@@ -153,7 +162,7 @@ try {
       const info = probe(out, 'format=duration:stream=nb_read_frames');
       const dur = Number(/duration=([\d.]+)/.exec(info)?.[1] ?? 0);
       const frames = Number(/nb_read_frames=(\d+)/.exec(info)?.[1] ?? 0);
-      const previsto = outputDuration(buildAtoms(c.edit.ranges, c.edit.speedRegions));
+      const previsto = outputDuration(buildAtoms(c.edit.ranges, c.edit.speedRegions, c.edit.trim));
 
       // TODAS as streams, nao so a de video: os players mostram a MAIOR
       // duracao entre elas.
@@ -170,7 +179,7 @@ try {
       const piorDuracao = Math.max(...linhas.map((l) => Number(l.split(',')[2]) || 0));
       const soVideo = linhas.length === 1 && linhas[0].includes('video');
 
-      const ok = Math.abs(dur - previsto) < 0.2 && soVideo && Math.abs(piorDuracao - previsto) < 0.2;
+      const ok = frames > 0 && Math.abs(dur - previsto) < 0.2 && soVideo && Math.abs(piorDuracao - previsto) < 0.2;
       if (!ok) fail++;
       console.log(
         `${ok ? 'ok  ' : 'FAIL'} ${c.nome.padEnd(36)} previsto ${previsto.toFixed(2)}s | ` +

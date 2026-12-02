@@ -88,10 +88,10 @@ export interface ZoomRegion {
 
 export interface EditState {
   ranges: SourceRange[];
+  /** Janela mantida, em tempo de edição (antes da câmera lenta). */
+  trim?: SourceRange;
   speedRegions: SpeedRegion[];
   zoomRegions: ZoomRegion[];
-  /** interpola frames na camera lenta (bem mais lento para processar) */
-  smoothSlowMotion: boolean;
 }
 
 /** Unidade atomica de render: trecho continuo da origem com uma unica velocidade. */

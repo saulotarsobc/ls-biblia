@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Editor } from './editor/Editor.tsx';
+import { Settings } from './Settings.tsx';
 import { BookStep } from './steps/BookStep.tsx';
 import { ChapterStep } from './steps/ChapterStep.tsx';
 import { QualityStep } from './steps/QualityStep.tsx';
@@ -60,6 +61,7 @@ export function App() {
           </span>
         ))}
         <div className="spacer" />
+        <Settings />
         <button className="ghost" onClick={() => setStorageOpen(true)}>
           Armazenamento
         </button>

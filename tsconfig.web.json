@@ -10,8 +10,7 @@
     "skipLibCheck": true,
     "jsx": "react-jsx",
     "esModuleInterop": true,
-    "baseUrl": ".",
-    "paths": { "@shared/*": ["src/shared/*"] }
+    "paths": { "@shared/*": ["./src/shared/*"] }
   },
   "include": ["src/renderer/**/*", "src/shared/**/*", "src/preload/**/*"]
 }

@@ -76,7 +76,36 @@ close(
   15,
 );
 
+const faixasLentas = [
+  { id: 'lenta1', start: 1, end: 3, speed: 0.5 },
+  { id: 'lenta2', start: 6, end: 9, speed: 0.75 },
+];
+eq('espaço para criar uma faixa de velocidade para na faixa vizinha', T.regionGapAt(4, 15, faixasLentas), {
+  start: 3,
+  end: 6,
+});
+eq('ao editar uma faixa de velocidade, somente ela é ignorada', T.regionGapAt(7, 15, faixasLentas, 'lenta2'), {
+  start: 3,
+  end: 15,
+});
+
 console.log('\n== zoom por faixas ==');
+const trimmed = T.buildAtoms(ranges, regions, { start: 9, end: 12.5 });
+eq('corte final preserva os intervalos da origem e o relógio dos efeitos', trimmed, [
+  { srcStart: 19, srcEnd: 20, speed: 0.5, editStart: 9 },
+  { srcStart: 100, srcEnd: 102, speed: 0.5, editStart: 10 },
+  { srcStart: 102, srcEnd: 102.5, speed: 1, editStart: 12 },
+]);
+close('duracao do recorte depois da camera lenta', T.outputDuration(trimmed), 6.5);
+eq('fim na emenda nao inclui o proximo versiculo', T.buildAtoms(ranges, [], { start: 9, end: 10 }), [
+  { srcStart: 19, srcEnd: 20, speed: 1, editStart: 9 },
+]);
+eq('inicio na emenda pula o intervalo', T.buildAtoms(ranges, [], { start: 10, end: 11 }), [
+  { srcStart: 100, srcEnd: 101, speed: 1, editStart: 10 },
+]);
+eq('recorte vazio é rejeitado', T.buildAtoms(ranges, regions, { start: 9, end: 9 }), []);
+eq('recorte fora da origem é rejeitado', T.buildAtoms(ranges, regions, { start: 0, end: 20 }), []);
+
 // aproxima entre 4.8s e 7.8s, com meio segundo de rampa em cada ponta
 const faixa = [{ id: 'z1', start: 4.8, end: 7.8, zoom: 2.2, cx: 0.41, cy: 0.25, ramp: 0.5 }];
 
@@ -116,6 +145,18 @@ const duas = [
   { id: 'a', start: 1, end: 3, zoom: 2, cx: 0.3, cy: 0.3, ramp: 0.3 },
   { id: 'b', start: 6, end: 8, zoom: 3, cx: 0.7, cy: 0.7, ramp: 0.3 },
 ];
+eq('espaço entre faixas de zoom tem os dois limites', T.regionGapAt(4, 10, duas), { start: 3, end: 6 });
+eq('não há espaço livre dentro de uma faixa', T.regionGapAt(2, 10, duas), null);
+eq('uma nova faixa pode começar onde a anterior termina', T.regionGapAt(3, 10, duas), { start: 3, end: 6 });
+eq('uma nova faixa pode terminar onde a próxima começa', T.regionGapAt(6, 10, duas), { start: 3, end: 6 });
+eq('ao mover a primeira, o limite é o início da próxima', T.regionGapAt(2, 10, duas, 'a'), { start: 0, end: 6 });
+eq('ao mover a segunda, o limite é o fim da anterior', T.regionGapAt(7, 10, duas, 'b'), { start: 3, end: 10 });
+const encostadas = [...duas, { id: 'c', start: 3, end: 6 }];
+eq('não cabe uma nova faixa na emenda de duas já encostadas', T.regionGapAt(3, 10, encostadas), null);
+eq('uma faixa encostada em ambas as vizinhas fica no próprio intervalo', T.regionGapAt(4, 10, encostadas, 'c'), {
+  start: 3,
+  end: 6,
+});
 close('entre as duas volta a 1x', T.zoomAt(4.5, duas).zoom, 1);
 close('miolo da primeira', T.zoomAt(2, duas).zoom, 2);
 close('miolo da segunda', T.zoomAt(7, duas).zoom, 3);

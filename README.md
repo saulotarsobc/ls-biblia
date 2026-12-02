@@ -38,6 +38,20 @@ O catálogo fica em cache por 7 dias em `userData/catalogo`, e os vídeos em
 
 ## Edição e exportação
 
+Clique na faixa azul ou na régua para posicionar o cursor. Use **Marcar início**
+e **Marcar fim** para escolher o que fica no vídeo e **Limpar corte** para
+voltar à seleção original de versículos. Os botões de seta ajudam a acertar
+as pontas quadro a quadro.
+
+Nas faixas de **Câmera lenta** e **Zoom**, clique e arraste para criar um trecho.
+Selecione o trecho para ajustar ou remover, arraste pelo meio
+para mover e pelas pontas para redimensionar. Use a roda do mouse ou a pinça
+no trackpad sobre o vídeo para ajustar a ampliação e arraste para reenquadrar.
+A duração da transição é a mesma para todos os trechos de zoom e pode ser
+alterada em **Configurações**. O padrão é 0,40 s na entrada e na saída.
+Trechos da mesma faixa podem encostar, mas não se sobrepõem. Zoom e câmera
+lenta podem ser aplicados juntos no mesmo momento.
+
 O editor **não renderiza arquivo intermediário**. O preview toca o MP4 original e
 converte posição na hora, via `src/shared/timeline.ts`:
 
@@ -45,8 +59,8 @@ converte posição na hora, via `src/shared/timeline.ts`:
   arquivo de origem, pulando os trechos não selecionados durante a reprodução.
 - `buildAtoms` fatia tudo em **átomos**: trechos contínuos da origem com uma única
   velocidade. Os cortes acontecem tanto nas bordas dos versículos quanto nas
-  bordas das regiões de câmera lenta, então uma região lenta pode atravessar
-  vários versículos.
+  bordas das regiões de câmera lenta. O corte final limita quais átomos entram
+  na saída sem deslocar a câmera lenta ou as rampas de zoom.
 
 A exportação é **um único passe de ffmpeg** direto do original — corte,
 velocidade e zoom juntos, uma só geração de recompressão. Cada átomo entra como

@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { versesToRanges } from '../shared/timeline.ts';
+import { editDuration, regionGapAt, versesToRanges } from '../shared/timeline.ts';
 import type {
   Book,
   BookDetail,
@@ -8,12 +8,30 @@ import type {
   EditState,
   ExportProgress,
   Quality,
+  SourceRange,
   SpeedRegion,
   Verse,
   ZoomRegion,
 } from '../shared/types';
 
 export type Step = 'book' | 'chapter' | 'verses' | 'quality' | 'editor';
+
+export const DEFAULT_ZOOM_TRANSITION = 0.4;
+export const MAX_ZOOM_TRANSITION = 1.5;
+const ZOOM_TRANSITION_KEY = 'ls-biblia:zoom-transition';
+
+const isZoomTransition = (seconds: number) =>
+  Number.isFinite(seconds) && seconds >= 0 && seconds <= MAX_ZOOM_TRANSITION;
+
+function readZoomTransition(): number {
+  try {
+    const value = globalThis.localStorage.getItem(ZOOM_TRANSITION_KEY);
+    if (value?.trim() && isZoomTransition(Number(value))) return Number(value);
+  } catch {
+    // Sem armazenamento, o padrão continua disponível.
+  }
+  return DEFAULT_ZOOM_TRANSITION;
+}
 
 let idSeq = 0;
 const nextId = (prefix: string) => `${prefix}${++idSeq}`;
@@ -37,6 +55,7 @@ interface State {
   sourcePath: string | null;
 
   edit: EditState;
+  zoomTransition: number;
 
   exporting: boolean;
   exportProgress: ExportProgress | null;
@@ -55,14 +74,15 @@ interface State {
   startDownload: () => Promise<void>;
   cancelDownload: () => void;
 
-  addSpeedRegion: (r: Omit<SpeedRegion, 'id'>) => void;
+  addSpeedRegion: (r: Omit<SpeedRegion, 'id'>) => string | null;
   updateSpeedRegion: (id: string, patch: Partial<SpeedRegion>) => void;
   removeSpeedRegion: (id: string) => void;
   /** devolve o id para quem criou poder editar o ponto em seguida */
-  addZoomRegion: (k: Omit<ZoomRegion, 'id'>) => string;
-  updateZoomRegion: (id: string, patch: Partial<ZoomRegion>) => void;
+  addZoomRegion: (k: Omit<ZoomRegion, 'id' | 'ramp'>) => string | null;
+  updateZoomRegion: (id: string, patch: Partial<Omit<ZoomRegion, 'ramp'>>) => void;
   removeZoomRegion: (id: string) => void;
-  setSmoothSlowMotion: (v: boolean) => void;
+  setZoomTransition: (seconds: number) => void;
+  setTrim: (trim?: SourceRange) => void;
 
   startExport: () => Promise<void>;
   cancelExport: () => void;
@@ -73,8 +93,25 @@ const emptyEdit: EditState = {
   ranges: [],
   speedRegions: [],
   zoomRegions: [],
-  smoothSlowMotion: false,
 };
+
+type TimedRegion = SourceRange & { id: string };
+
+function regionFits(range: SourceRange, ranges: SourceRange[], regions: TimedRegion[], ignoreId?: string): boolean {
+  if (!(range.end > range.start)) return false;
+  const gap = regionGapAt((range.start + range.end) / 2, editDuration(ranges), regions, ignoreId);
+  return !!gap && range.start >= gap.start && range.end <= gap.end;
+}
+
+function updateRegion<T extends TimedRegion>(regions: T[], ranges: SourceRange[], id: string, patch: Partial<T>): T[] {
+  const current = regions.find((r) => r.id === id);
+  if (!current) return regions;
+  const updated = { ...current, ...patch };
+  if ((updated.start !== current.start || updated.end !== current.end) && !regionFits(updated, ranges, regions, id)) {
+    return regions;
+  }
+  return regions.map((r) => (r.id === id ? updated : r)).sort((a, b) => a.start - b.start);
+}
 
 /** Versiculos escolhidos -> trechos da origem. Vazio = capitulo inteiro. */
 function rangesFor(chapter: Chapter | null, selected: number[]) {
@@ -101,6 +138,7 @@ export const useStore = create<State>((set, get) => ({
   mediaUrl: null,
   sourcePath: null,
   edit: emptyEdit,
+  zoomTransition: readZoomTransition(),
   exporting: false,
   exportProgress: null,
   exportError: null,
@@ -188,23 +226,24 @@ export const useStore = create<State>((set, get) => ({
     set({ downloading: false });
   },
 
-  addSpeedRegion: (r) =>
+  addSpeedRegion: (r) => {
+    const { ranges, speedRegions } = get().edit;
+    if (!regionFits(r, ranges, speedRegions)) return null;
+    const id = nextId('s');
     set((s) => ({
       edit: {
         ...s.edit,
-        speedRegions: [...s.edit.speedRegions, { ...r, id: nextId('s') }].sort((a, b) => a.start - b.start),
+        speedRegions: [...s.edit.speedRegions, { ...r, id }].sort((a, b) => a.start - b.start),
       },
-    })),
+    }));
+    return id;
+  },
 
   updateSpeedRegion: (id, patch) =>
-    set((s) => ({
-      edit: {
-        ...s.edit,
-        speedRegions: s.edit.speedRegions
-          .map((r) => (r.id === id ? { ...r, ...patch } : r))
-          .sort((a, b) => a.start - b.start),
-      },
-    })),
+    set((s) => {
+      const speedRegions = updateRegion(s.edit.speedRegions, s.edit.ranges, id, patch);
+      return speedRegions === s.edit.speedRegions ? s : { edit: { ...s.edit, speedRegions } };
+    }),
 
   removeSpeedRegion: (id) =>
     set((s) => ({
@@ -215,25 +254,23 @@ export const useStore = create<State>((set, get) => ({
     })),
 
   addZoomRegion: (k) => {
+    const { ranges, zoomRegions } = get().edit;
+    if (!regionFits(k, ranges, zoomRegions)) return null;
     const id = nextId('k');
     set((s) => ({
       edit: {
         ...s.edit,
-        zoomRegions: [...s.edit.zoomRegions, { ...k, id }].sort((a, b) => a.start - b.start),
+        zoomRegions: [...s.edit.zoomRegions, { ...k, id, ramp: s.zoomTransition }].sort((a, b) => a.start - b.start),
       },
     }));
     return id;
   },
 
   updateZoomRegion: (id, patch) =>
-    set((s) => ({
-      edit: {
-        ...s.edit,
-        zoomRegions: s.edit.zoomRegions
-          .map((k) => (k.id === id ? { ...k, ...patch } : k))
-          .sort((a, b) => a.start - b.start),
-      },
-    })),
+    set((s) => {
+      const zoomRegions = updateRegion<ZoomRegion>(s.edit.zoomRegions, s.edit.ranges, id, patch);
+      return zoomRegions === s.edit.zoomRegions ? s : { edit: { ...s.edit, zoomRegions } };
+    }),
 
   removeZoomRegion: (id) =>
     set((s) => ({
@@ -243,7 +280,28 @@ export const useStore = create<State>((set, get) => ({
       },
     })),
 
-  setSmoothSlowMotion: (v) => set((s) => ({ edit: { ...s.edit, smoothSlowMotion: v } })),
+  setZoomTransition: (seconds) => {
+    if (!isZoomTransition(seconds) || seconds === get().zoomTransition) return;
+    try {
+      globalThis.localStorage.setItem(ZOOM_TRANSITION_KEY, String(seconds));
+    } catch {
+      // Mesmo sem persistência, o ajuste vale nesta sessão.
+    }
+    set((s) => ({
+      zoomTransition: seconds,
+      edit: {
+        ...s.edit,
+        zoomRegions: s.edit.zoomRegions.map((region) => ({ ...region, ramp: seconds })),
+      },
+    }));
+  },
+
+  setTrim: (trim) =>
+    set((s) => ({
+      edit: { ...s.edit, trim },
+      exportedPath: null,
+      exportError: null,
+    })),
 
   startExport: async () => {
     const { sourcePath, chapter, quality, book, edit, selectedVerses } = get();

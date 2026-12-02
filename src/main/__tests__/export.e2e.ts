@@ -33,7 +33,6 @@ const edit = {
   speedRegions: [{ id: 's1', start: 30, end: 42, speed: 0.4 }],
   // faixa de zoom no meio: antes e depois dela o quadro volta a ficar cheio
   zoomRegions: [{ id: 'z1', start: 20, end: 40, zoom: 1.8, cx: 0.5, cy: 0.42, ramp: 0.5 }],
-  smoothSlowMotion: false,
 };
 
 const req = {
