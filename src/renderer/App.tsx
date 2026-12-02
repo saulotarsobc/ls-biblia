@@ -52,6 +52,7 @@ export function App() {
             {i > 0 && <span className="sep">›</span>}
             <button
               className={`crumb ${i === current ? 'active' : reachable(i) ? 'done' : ''}`}
+              aria-current={i === current ? 'step' : undefined}
               disabled={!reachable(i) || i === current}
               onClick={() => go(s.key)}
             >

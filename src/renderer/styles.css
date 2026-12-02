@@ -113,6 +113,7 @@ input:focus {
   color: #fff;
   background: var(--accent-soft);
   border-color: var(--accent);
+  opacity: 1;
 }
 .crumb .n {
   display: grid;
